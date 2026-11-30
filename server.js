@@ -58,9 +58,9 @@ function broadcastRoster() {
 // GAME CONSTANTS
 const DIRS = ['UP', 'DOWN', 'LEFT', 'RIGHT'];
 const LUDO_TOTAL = 25;
-const SNAKE_TOTAL = 64;
-const SNAKES = { 16: 6, 47: 26, 49: 11, 56: 53, 62: 19, 64: 60 };
-const LADDERS = { 1: 38, 4: 14, 9: 31, 21: 42, 28: 84, 36: 44, 51: 67, 71: 91, 80: 100 };
+const SNAKE_TOTAL = 100;
+const LADDERS = { 4: 25, 13: 46, 33: 49, 42: 63, 50: 69, 62: 81, 74: 92 };
+const SNAKES  = { 27: 5, 40: 3, 43: 18, 54: 31, 66: 45, 76: 58, 89: 53, 99: 41 };
 const WORDS = [
   'algorithm', 'labyrinth', 'phenomenon', 'cryptography', 'equilibrium',
   'silhouette', 'kaleidoscope', 'quarantine', 'synchronization', 'catastrophe',
@@ -209,7 +209,7 @@ io.on('connection', (socket) => {
       if (code) {
         const room = Store.rooms.get(code.toUpperCase());
         if(!room || room.gameId !== gameId) return socket.emit('error:toast', "Room not found");
-        const maxP = (room.gameId === 'ludo' && room.mode === 'code') ? 4 : 2;
+        const maxP = ((room.gameId === 'ludo' || room.gameId === 'snake') && room.mode === 'code') ? 4 : 2;
         if(room.players.length >= maxP) return socket.emit('error:toast', "Room is full");
         socket.emit('match:found', { room: room.id, gameId: room.gameId });
       } else {
@@ -247,7 +247,7 @@ io.on('connection', (socket) => {
     if(!p || !room || room.status !== 'waiting') return;
     
     socket.join(roomId);
-    const maxP = (room.gameId === 'ludo' && room.mode === 'code') ? 4 : 2;
+    const maxP = ((room.gameId === 'ludo' || room.gameId === 'snake') && room.mode === 'code') ? 4 : 2;
     let rp = room.players.find(x => x.userId === p.userId);
     if(!rp) { 
       if(room.players.length >= maxP) return; 
@@ -265,6 +265,17 @@ io.on('connection', (socket) => {
           io.to(pl.socketId).emit('ludo:lobby', { count: room.players.length, isHost: idx === 0 });
         });
         if (room.players.length >= 4 && room.players.every(x => x.ready)) startLudoRoom(room);
+      }
+      return;
+    }
+    if (room.gameId === 'snake') {
+      if (room.mode === 'random' && room.players.length >= 2 && room.players.every(x => x.ready)) {
+        startSnakeRoom(room);
+      } else if (room.mode === 'code') {
+        room.players.forEach((pl, idx) => {
+          io.to(pl.socketId).emit('snake:lobby', { count: room.players.length, isHost: idx === 0 });
+        });
+        if (room.players.length >= 4 && room.players.every(x => x.ready)) startSnakeRoom(room);
       }
       return;
     }
@@ -369,48 +380,81 @@ io.on('connection', (socket) => {
       handleRoll(room, room.turn);
     }, 15000); 
   }
-
-  
-  socket.on('snake:roll', () => { const r = getRoomForSocket(socket.id); if(r && r.gameId==='snake') handleRoll(r, Store.players.get(socket.id).userId); });
-
-  function handleRoll(room, userId) {
-    if (room.status !== 'playing' || room.turn !== userId) return;
-    clearTimeout(room.turnTimer);
-
-    const roll = Math.floor(Math.random() * 6) + 1;
-    room.positions[userId] += roll;
-    
-    let total = room.gameId === 'ludo' ? LUDO_TOTAL : SNAKE_TOTAL;
-    if(room.gameId === 'snake') {
-      if (SNAKES[room.positions[userId]]) room.positions[userId] = SNAKES[room.positions[userId]];
-      if (LADDERS[room.positions[userId]]) room.positions[userId] = LADDERS[room.positions[userId]];
-    }
-
-    if (room.positions[userId] >= total) {
-      room.positions[userId] = total;
-      const p1 = room.players[0].userId; const p2 = room.players[1].userId;
-      io.to(room.id).emit(`${room.gameId}:state`, { myPos: room.positions[p1], oppPos: room.positions[p2], turn: null, winner: userId });
-      room.status = 'ended';
-      return;
-    }
-
-    room.turn = room.players.find(p => p.userId !== userId).userId;
-    const p1 = room.players[0].userId; const p2 = room.players[1].userId;
-    io.to(room.id).emit(`${room.gameId}:state`, { myPos: room.positions[p1], oppPos: room.positions[p2], turn: room.turn });
-    startTurnTimer(room);
+  function startSnakeRoom(room) {
+    const colors = room.players.length === 2 ? [0, 2] : room.players.length === 3 ? [0, 1, 2] : [0, 1, 2, 3];
+    room.status = 'playing';
+    broadcastRoster();
+    room.snake = {
+      turnIdx: 0,
+      sixStreak: 0,
+      players: room.players.map((pl, i) => ({
+        userId: pl.userId, name: pl.profile?.name || 'Player', color: colors[i], pos: 0, out: false
+      }))
+    };
+    io.to(room.id).emit('match:start', { players: room.snake.players, gameId: 'snake' });
   }
 
-  socket.on('word:typed', () => {
-    const room = getRoomForSocket(socket.id); if(!room || room.gameId !== 'word' || room.status !== 'playing') return;
-    const userId = Store.players.get(socket.id).userId;
-    if (room.scores[userId] !== undefined) {
-      room.scores[userId]++;
-      room.currentWord = WORDS[Math.floor(Math.random()*WORDS.length)];
-      const p1 = room.players[0].userId; const p2 = room.players[1].userId;
-      io.to(room.id).emit('word:state', { myScore: room.scores[p1], oppScore: room.scores[p2] });
-      io.to(room.id).emit('word:next', room.currentWord);
+  socket.on('snake:start_custom', () => {
+    const room = getRoomForSocket(socket.id);
+    if (!room || room.gameId !== 'snake' || room.status === 'playing' || room.players.length < 2) return;
+    startSnakeRoom(room);
+  });
+
+  socket.on('snake:roll', () => {
+    const room = getRoomForSocket(socket.id);
+    const p = Store.players.get(socket.id);
+    if (!room || !p || !room.snake || room.status !== 'playing') return;
+    const S = room.snake;
+    const cur = S.players[S.turnIdx];
+    if (cur.userId !== p.userId) return;
+
+    const roll = Math.floor(Math.random() * 6) + 1;
+    let skipped = false;
+    if (roll === 6) {
+      S.sixStreak++;
+      if (S.sixStreak === 3) { skipped = true; S.sixStreak = 0; }
+    } else {
+      S.sixStreak = 0;
+    }
+
+    if (!skipped && cur.pos + roll <= SNAKE_TOTAL) {
+      cur.pos += roll;
+      if (LADDERS[cur.pos]) cur.pos = LADDERS[cur.pos];
+      else if (SNAKES[cur.pos]) cur.pos = SNAKES[cur.pos];
+    }
+
+    const won = cur.pos === SNAKE_TOTAL;
+    if (won) room.status = 'ended';
+
+    const movedIdx = S.turnIdx;
+    if (!won && (skipped || roll !== 6)) {
+      do { S.turnIdx = (S.turnIdx + 1) % S.players.length; } while (S.players[S.turnIdx].out);
+    }
+    io.to(room.id).emit('snake:rolled', { playerIdx: movedIdx, roll, skipped, nextTurnIdx: S.turnIdx, winnerName: won ? cur.name : null });
+  });
+
+  socket.on('snake:resign', () => {
+    const room = getRoomForSocket(socket.id);
+    const p = Store.players.get(socket.id);
+    if (!room || !p || !room.snake || room.status !== 'playing') return;
+    const S = room.snake;
+    const pl = S.players.find(x => x.userId === p.userId);
+    if (!pl || pl.out) return;
+    pl.out = true;
+    const alive = S.players.filter(x => !x.out);
+    if (alive.length <= 1) {
+      room.status = 'ended';
+      io.to(room.id).emit('snake:player_out', { userId: p.userId, reason: 'resigned', winnerName: alive[0]?.name || 'Opponent' });
+    } else {
+      if (S.players[S.turnIdx].userId === p.userId) {
+        do { S.turnIdx = (S.turnIdx + 1) % S.players.length; } while (S.players[S.turnIdx].out);
+      }
+      io.to(room.id).emit('snake:player_out', { userId: p.userId, reason: 'resigned', nextTurnIdx: S.turnIdx });
     }
   });
+
+  
+  
   socket.on('rps:pick', ({ move }) => {
     const room = getRoomForSocket(socket.id);
     const p = Store.players.get(socket.id);
